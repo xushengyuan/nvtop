@@ -6,9 +6,9 @@ and running processes for multiple devices.
 
 NVTOP supports AMD, Apple, Huawei Ascend, Intel, NVIDIA, NVIDIA Tegra (Jetson),
 Qualcomm Adreno GPUs and AI accelerators, Broadcom VideoCore, Rockchip, MetaX,
-Enflame, Tenstorrent, Iluvatar CoreX, T-Head PPU, Intel Gaudi, and ARM Mali
-devices. Available metrics depend on your hardware, driver, and operating
-system.
+Moore Threads (MTT), Enflame, Tenstorrent, Iluvatar CoreX, T-Head PPU, Intel
+Gaudi, and ARM Mali devices. Available metrics depend on your hardware, driver,
+and operating system.
 
 ![NVTOP interface](screenshot/NVTOP_ex1.png)
 
@@ -611,6 +611,18 @@ while NVTOP runs.
 MetaX GPUs require the MXSML library supplied with the driver, tested on MXC500.
 See the [MetaX documentation](https://developer.metax-tech.com/doc/index).
 
+### Moore Threads (MTT)
+
+Moore Threads GPUs require the MTML library (`libmtml.so`) supplied with the
+MUSA driver. Support has been tested on MTT S5000 with driver 5.2.0.
+
+NVTOP shows utilization, memory, memory type, GPU and memory clocks, GPU and
+memory temperatures, power draw, PCIe link generation and width, PCIe RX/TX
+throughput, fan speed and RPM when the card reports a fan, encoder/decoder
+utilization when the VPU is available, and per-process GPU memory. Values the
+installed driver does not expose, such as the power limit and ECC error
+counters, are shown as `N/A`.
+
 ### Enflame
 
 Enflame GCUs require the EFML library supplied with the driver. Support has been
@@ -705,6 +717,7 @@ marked *runtime* are loaded when NVTOP starts, so they are not needed to build:
 | AMD, Intel | libdrm | `AMDGPU_SUPPORT`, `INTEL_SUPPORT` |
 | Ascend | DCMI from CANN | `ASCEND_SUPPORT` (off by default) |
 | MetaX | MXSML | `METAX_SUPPORT` |
+| Moore Threads (MTT) | MTML (runtime) | `MTT_SUPPORT` |
 | Enflame | EFML | `ENFLAME_SUPPORT` |
 | Iluvatar CoreX | ixML (runtime) | `IXML_SUPPORT` |
 | T-Head PPU | HGML (runtime) | `PPU_SUPPORT` |

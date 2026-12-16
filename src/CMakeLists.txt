@@ -302,6 +302,11 @@ if(IXML_SUPPORT)
   target_sources(nvtop PRIVATE extract_gpuinfo_ixml.c)
 endif()
 
+if(MTT_SUPPORT)
+  message(STATUS "Building with Moore Threads GPU support")
+  target_sources(nvtop PRIVATE extract_gpuinfo_mtt.c)
+endif()
+
 if(GAUDI_SUPPORT)
   message(STATUS "Building with Intel Gaudi HPU support")
   find_package(Threads REQUIRED)
