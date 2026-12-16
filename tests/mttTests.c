@@ -173,6 +173,75 @@ static MtmlReturn fake_device_get_pcie_bandwidth(const MtmlDevice *dev, unsigned
   return MTML_SUCCESS;
 }
 
+static MtmlReturn fake_mtlink_spec_status;
+static unsigned int fake_mtlink_version;
+static unsigned int fake_mtlink_link_num;
+static unsigned int fake_mtlink_up_mask;
+static unsigned int fake_mtlink_state_calls, fake_mtlink_start_calls, fake_mtlink_stop_calls;
+static unsigned int fake_mtlink_data_calls, fake_mtlink_error_calls;
+static unsigned long long fake_mtlink_tx, fake_mtlink_rx;
+static unsigned long long fake_mtlink_window_start_ns, fake_mtlink_window_end_ns;
+static unsigned long long fake_mtlink_error_values[6];
+
+static MtmlReturn fake_device_mtlink_spec(const MtmlDevice *dev, MtmlMtLinkSpec *spec) {
+  (void)dev;
+  if (fake_mtlink_spec_status != MTML_SUCCESS)
+    return fake_mtlink_spec_status;
+  memset(spec, 0, sizeof(*spec));
+  spec->version = fake_mtlink_version;
+  spec->bandWidth = 56;
+  spec->linkNum = fake_mtlink_link_num;
+  return MTML_SUCCESS;
+}
+
+static MtmlReturn fake_device_mtlink_state(const MtmlDevice *dev, unsigned int link, MtmlMtLinkState *state) {
+  (void)dev;
+  ++fake_mtlink_state_calls;
+  if (link >= fake_mtlink_link_num)
+    return MTML_ERROR_INVALID_ARGUMENT;
+  *state = (fake_mtlink_up_mask & (1u << link)) ? MTML_MTLINK_STATE_UP : MTML_MTLINK_STATE_DOWN;
+  return MTML_SUCCESS;
+}
+
+static MtmlReturn fake_device_start_mtlink_perf(const MtmlDevice *dev, unsigned int link, unsigned int *perf_id) {
+  (void)dev;
+  ++fake_mtlink_start_calls;
+  if (link >= fake_mtlink_link_num)
+    return MTML_ERROR_INVALID_ARGUMENT;
+  *perf_id = 0x2000u + link;
+  return MTML_SUCCESS;
+}
+
+static MtmlReturn fake_device_stop_mtlink_perf(const MtmlDevice *dev, unsigned int link, unsigned int perf_id) {
+  (void)dev;
+  CHECK(perf_id == 0x2000u + link);
+  ++fake_mtlink_stop_calls;
+  return MTML_SUCCESS;
+}
+
+static MtmlReturn fake_device_get_mtlink_bandwidth(const MtmlDevice *dev, unsigned int link,
+                                                   unsigned int perf_id, MtmlMtLinkBandWidthData *data) {
+  (void)dev;
+  CHECK(perf_id == 0x2000u + link);
+  ++fake_mtlink_data_calls;
+  memset(data, 0, sizeof(*data));
+  data->tx = fake_mtlink_tx;
+  data->rx = fake_mtlink_rx;
+  data->window_start_ns = fake_mtlink_window_start_ns;
+  data->window_end_ns = fake_mtlink_window_end_ns;
+  return MTML_SUCCESS;
+}
+
+static MtmlReturn fake_device_mtlink_error(const MtmlDevice *dev, unsigned int link, unsigned int type,
+                                           unsigned long long *value) {
+  (void)dev;
+  ++fake_mtlink_error_calls;
+  if (link >= fake_mtlink_link_num || type >= 6)
+    return MTML_ERROR_INVALID_ARGUMENT;
+  *value = fake_mtlink_error_values[type] + link;
+  return MTML_SUCCESS;
+}
+
 static MtmlReturn fake_device_cores(const MtmlDevice *dev, unsigned int *cores) {
   (void)dev;
   *cores = 8;
@@ -333,6 +402,20 @@ static void install_fakes(void) {
   pcie_start_calls = pcie_stop_calls = pcie_data_calls = 0;
   fake_pcie_tx = 54321;
   fake_pcie_rx = 12345;
+  fake_mtlink_spec_status = MTML_SUCCESS;
+  fake_mtlink_version = 20000;
+  fake_mtlink_link_num = 2;
+  fake_mtlink_up_mask = 0x3;
+  fake_mtlink_state_calls = fake_mtlink_start_calls = fake_mtlink_stop_calls = 0;
+  fake_mtlink_data_calls = fake_mtlink_error_calls = 0;
+  fake_mtlink_tx = 1048576;
+  fake_mtlink_rx = 2097152;
+  fake_mtlink_window_start_ns = 1000000000ULL;
+  fake_mtlink_window_end_ns = 2000000000ULL;
+  memset(fake_mtlink_error_values, 0, sizeof(fake_mtlink_error_values));
+  fake_mtlink_error_values[0] = 100;
+  fake_mtlink_error_values[1] = 200;
+  fake_mtlink_error_values[5] = 1000;
   fake_process_count_status = MTML_SUCCESS;
   fake_process_count = 2;
   fake_process_get_status = MTML_SUCCESS;
@@ -351,6 +434,12 @@ static void install_fakes(void) {
   mtmlDeviceStartPciePerf = fake_device_start_pcie_perf;
   mtmlDeviceStopPciePerf = fake_device_stop_pcie_perf;
   mtmlDeviceGetPcieBandWidthData = fake_device_get_pcie_bandwidth;
+  mtmlDeviceGetMtLinkSpec = fake_device_mtlink_spec;
+  mtmlDeviceGetMtLinkState = fake_device_mtlink_state;
+  mtmlDeviceStartMtLinkPerf = fake_device_start_mtlink_perf;
+  mtmlDeviceStopMtLinkPerf = fake_device_stop_mtlink_perf;
+  mtmlDeviceGetMtLinkBandWidthData = fake_device_get_mtlink_bandwidth;
+  mtmlDeviceGetMtLinkErrorCounter = fake_device_mtlink_error;
   mtmlDeviceCountGpuCores = fake_device_cores;
   mtmlDeviceCountFan = fake_device_fan_count;
   mtmlDeviceGetFanSpeed = fake_device_fan_speed;
@@ -418,6 +507,12 @@ static int test_devices_and_static_info(void) {
   CHECK(info->temperature_slowdown_threshold == 95);
   CHECK(info->mem_temp_sensor);
   CHECK(mtt_devices[0].fan_count == 2);
+  CHECK(GPUINFO_STATIC_FIELD_VALID(info, nvlink_link_count));
+  CHECK(info->nvlink_link_count == 2);
+  CHECK(GPUINFO_STATIC_FIELD_VALID(info, nvlink_version));
+  CHECK(info->nvlink_version == 2);
+  CHECK(fake_mtlink_state_calls == 2);
+  CHECK(fake_mtlink_start_calls == 2);
   list_del(&base->list);
   mtt_shutdown();
   return 0;
@@ -458,6 +553,29 @@ static int test_dynamic_info(void) {
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, pcie_tx));
   CHECK(info->pcie_rx == 12345);
   CHECK(info->pcie_tx == 54321);
+  CHECK(fake_mtlink_data_calls == 2);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, nvlink_rx));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, nvlink_tx));
+  CHECK(info->nvlink_tx == 2048ULL);
+  CHECK(info->nvlink_rx == 4096ULL);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, nvlink_flit_errors));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, nvlink_crc_errors));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, nvlink_ecc_errors));
+  CHECK(info->nvlink_flit_errors == 0);
+  CHECK(info->nvlink_crc_errors == 0);
+  CHECK(info->nvlink_ecc_errors == 0);
+
+  /* MtLink counters are cumulative: only errors since nvtop started are shown. */
+  fake_mtlink_error_values[0] += 5;
+  fake_mtlink_error_values[1] += 7;
+  fake_mtlink_error_values[5] += 11;
+  mtt_dynamic_info(base);
+  CHECK(info->nvlink_flit_errors == 10);
+  CHECK(info->nvlink_crc_errors == 14);
+  CHECK(info->nvlink_ecc_errors == 22);
+  fake_mtlink_error_values[0] = 100;
+  fake_mtlink_error_values[1] = 200;
+  fake_mtlink_error_values[5] = 1000;
 
   /* Very large rates are saturated instead of overflowing the nvtop field. */
   fake_pcie_tx = UINT_MAX + 5ULL;
@@ -537,6 +655,54 @@ static int test_pcie_perf_unavailable(void) {
   return 0;
 }
 
+static int test_mtlink_unavailable(void) {
+  LIST_HEAD(devices);
+  unsigned int count = 0;
+  install_fakes();
+  fake_mtlink_spec_status = MTML_ERROR_NOT_SUPPORTED;
+  CHECK(mtt_get_devices(&devices, &count));
+  CHECK(count == 1);
+  CHECK(!mtt_devices[0].mtlink_supported);
+  CHECK(mtt_devices[0].mtlink_perf_ids == NULL);
+  CHECK(fake_mtlink_start_calls == 0);
+  struct gpu_info *base = &mtt_devices[0].base;
+  mtt_static_info(base);
+  mtt_dynamic_info(base);
+  CHECK(!GPUINFO_STATIC_FIELD_VALID(&base->static_info, nvlink_link_count));
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&base->dynamic_info, nvlink_rx));
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&base->dynamic_info, nvlink_tx));
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&base->dynamic_info, nvlink_flit_errors));
+  list_del(&base->list);
+  mtt_shutdown();
+  CHECK(fake_mtlink_stop_calls == 0);
+  return 0;
+}
+
+static int test_mtlink_active_links(void) {
+  LIST_HEAD(devices);
+  unsigned int count = 0;
+  install_fakes();
+  fake_mtlink_up_mask = 0x1;
+  CHECK(mtt_get_devices(&devices, &count));
+  CHECK(count == 1);
+  CHECK(mtt_devices[0].mtlink_supported);
+  CHECK(mtt_devices[0].mtlink_active_links == 1);
+  CHECK(fake_mtlink_start_calls == 1);
+  struct gpu_info *base = &mtt_devices[0].base;
+  mtt_static_info(base);
+  mtt_dynamic_info(base);
+  CHECK(base->static_info.nvlink_link_count == 1);
+  CHECK(base->dynamic_info.nvlink_tx == 1024ULL);
+  CHECK(base->dynamic_info.nvlink_rx == 2048ULL);
+  CHECK(base->dynamic_info.nvlink_flit_errors == 0);
+  CHECK(base->dynamic_info.nvlink_crc_errors == 0);
+  CHECK(base->dynamic_info.nvlink_ecc_errors == 0);
+  list_del(&base->list);
+  mtt_shutdown();
+  CHECK(fake_mtlink_stop_calls == 1);
+  return 0;
+}
+
 static int test_double_enumeration_and_shutdown(void) {
   LIST_HEAD(first);
   LIST_HEAD(second);
@@ -557,7 +723,14 @@ static int test_double_enumeration_and_shutdown(void) {
   CHECK(mtmlDeviceStartPciePerf == NULL);
   CHECK(mtmlDeviceStopPciePerf == NULL);
   CHECK(mtmlDeviceGetPcieBandWidthData == NULL);
+  CHECK(mtmlDeviceGetMtLinkSpec == NULL);
+  CHECK(mtmlDeviceGetMtLinkState == NULL);
+  CHECK(mtmlDeviceStartMtLinkPerf == NULL);
+  CHECK(mtmlDeviceStopMtLinkPerf == NULL);
+  CHECK(mtmlDeviceGetMtLinkBandWidthData == NULL);
+  CHECK(mtmlDeviceGetMtLinkErrorCounter == NULL);
   CHECK(pcie_stop_calls == 1);
+  CHECK(fake_mtlink_stop_calls == 2);
   mtml_initialized = false;
   return 0;
 }
@@ -574,6 +747,10 @@ int main(void) {
   if (test_dynamic_info())
     return 1;
   if (test_pcie_perf_unavailable())
+    return 1;
+  if (test_mtlink_unavailable())
+    return 1;
+  if (test_mtlink_active_links())
     return 1;
   if (test_processes())
     return 1;

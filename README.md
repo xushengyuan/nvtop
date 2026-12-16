@@ -623,10 +623,12 @@ MUSA driver. Support has been tested on MTT S5000 with driver 5.2.0.
 
 NVTOP shows utilization, memory, memory type, GPU and memory clocks, GPU and
 memory temperatures, power draw, PCIe link generation and width, PCIe RX/TX
-throughput, fan speed and RPM when the card reports a fan, encoder/decoder
-utilization when the VPU is available, and per-process GPU memory. Values the
-installed driver does not expose, such as the power limit and ECC error
-counters, are shown as `N/A`.
+throughput, MtLink interconnect link count/version and aggregate RX/TX
+throughput, MtLink replay/recovery/FEC-correction error counters (shown as
+`MTL` in the device header), fan speed and RPM when the card reports a fan,
+encoder/decoder utilization when the VPU is available, and per-process GPU
+memory. Values the installed driver does not expose, such as the power limit
+and memory ECC error counters, are shown as `N/A`.
 
 ### Enflame
 

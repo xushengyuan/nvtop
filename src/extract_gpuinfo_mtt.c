@@ -89,10 +89,36 @@ typedef struct {
   unsigned long long window_end_ns;
 } MtmlPcieBandWidthData;
 
+/* MtLink specification: version = 10000 * major + 100 * minor + patch. */
+typedef struct {
+  unsigned int version;
+  unsigned int bandWidth; // Bandwidth per link in GB/s
+  unsigned int linkNum;   // Maximum number of supported links
+  unsigned int rsvd[4];
+} MtmlMtLinkSpec;
+
+/* Possible states of an MtLink connection. */
+typedef enum {
+  MTML_MTLINK_STATE_DOWN = 0,
+  MTML_MTLINK_STATE_UP,
+  MTML_MTLINK_STATE_DOWNGRADE
+} MtmlMtLinkState;
+
+/* Result of mtmlDeviceGetMtLinkBandWidthData() for an active per-link perf
+ * session. tx and rx are the bytes transferred during the returned window. */
+typedef struct {
+  unsigned long long tx;
+  unsigned long long rx;
+  unsigned long long window_start_ns;
+  unsigned long long window_end_ns;
+} MtmlMtLinkBandWidthData;
+
 _Static_assert(sizeof(MtmlPciInfo) == 104, "unexpected MTML PCI info layout");
 _Static_assert(sizeof(MtmlCodecUtil) == 24, "unexpected MTML codec utilization layout");
 _Static_assert(sizeof(MtmlProcessMemoryUsage) == 32, "unexpected MTML process memory layout");
 _Static_assert(sizeof(MtmlPcieBandWidthData) == 32, "unexpected MTML PCIe bandwidth layout");
+_Static_assert(sizeof(MtmlMtLinkSpec) == 28, "unexpected MTML MtLink spec layout");
+_Static_assert(sizeof(MtmlMtLinkBandWidthData) == 32, "unexpected MTML MtLink bandwidth layout");
 
 /* Values of the temperature threshold query: shutdown, slowdown. */
 enum {
@@ -116,6 +142,14 @@ static MtmlReturn (*mtmlDeviceStartPciePerf)(const MtmlDevice *, unsigned int *)
 static MtmlReturn (*mtmlDeviceStopPciePerf)(const MtmlDevice *, unsigned int);
 static MtmlReturn (*mtmlDeviceGetPcieBandWidthData)(const MtmlDevice *, unsigned int,
                                                     MtmlPcieBandWidthData *);
+static MtmlReturn (*mtmlDeviceGetMtLinkSpec)(const MtmlDevice *, MtmlMtLinkSpec *);
+static MtmlReturn (*mtmlDeviceGetMtLinkState)(const MtmlDevice *, unsigned int, MtmlMtLinkState *);
+static MtmlReturn (*mtmlDeviceStartMtLinkPerf)(const MtmlDevice *, unsigned int, unsigned int *);
+static MtmlReturn (*mtmlDeviceStopMtLinkPerf)(const MtmlDevice *, unsigned int, unsigned int);
+static MtmlReturn (*mtmlDeviceGetMtLinkBandWidthData)(const MtmlDevice *, unsigned int, unsigned int,
+                                                      MtmlMtLinkBandWidthData *);
+static MtmlReturn (*mtmlDeviceGetMtLinkErrorCounter)(const MtmlDevice *, unsigned int, unsigned int,
+                                                      unsigned long long *);
 static MtmlReturn (*mtmlDeviceCountGpuCores)(const MtmlDevice *, unsigned int *);
 static MtmlReturn (*mtmlDeviceCountFan)(const MtmlDevice *, unsigned int *);
 static MtmlReturn (*mtmlDeviceGetFanSpeed)(const MtmlDevice *, unsigned int, unsigned int *);
@@ -146,6 +180,21 @@ static MtmlReturn (*mtmlDeviceInitVpu)(const MtmlDevice *, MtmlVpu **);
 static MtmlReturn (*mtmlDeviceFreeVpu)(MtmlVpu *);
 static MtmlReturn (*mtmlVpuGetUtilization)(const MtmlVpu *, MtmlCodecUtil *);
 
+/* Error counter types used by mtmlDeviceGetMtLinkErrorCounter(); gmi labels
+ * them replay errors, recovery errors, framing errors and fec correction
+ * count. Type 2 (framing) is not supported on the tested S5000 hardware. */
+enum {
+  MTT_MTLINK_ERROR_TYPE_REPLAY = 0,
+  MTT_MTLINK_ERROR_TYPE_RECOVERY = 1,
+  MTT_MTLINK_ERROR_TYPE_FEC = 5,
+};
+enum {
+  MTT_MTLINK_ERROR_REPLAY = 0,
+  MTT_MTLINK_ERROR_RECOVERY,
+  MTT_MTLINK_ERROR_FEC,
+  MTT_MTLINK_ERROR_SLOTS,
+};
+
 struct gpu_info_mtt {
   struct gpu_info base;
   MtmlDevice *device;
@@ -155,6 +204,14 @@ struct gpu_info_mtt {
   unsigned int fan_count;
   unsigned int pcie_perf_id;
   bool pcie_perf_started;
+  bool mtlink_supported;
+  unsigned int mtlink_link_count;
+  unsigned int mtlink_active_links;
+  unsigned int mtlink_version;
+  unsigned int *mtlink_perf_ids; // mtlink_link_count entries, UINT_MAX when not started
+  bool *mtlink_active;           // mtlink_link_count entries, true for links up
+  unsigned long long mtlink_error_baseline[MTT_MTLINK_ERROR_SLOTS];
+  bool mtlink_error_baseline_valid[MTT_MTLINK_ERROR_SLOTS];
 };
 
 static struct gpu_info_mtt *mtt_devices;
@@ -182,6 +239,12 @@ static void mtt_clear_symbols(void) {
   CLEAR_SYMBOL(mtmlDeviceStartPciePerf);
   CLEAR_SYMBOL(mtmlDeviceStopPciePerf);
   CLEAR_SYMBOL(mtmlDeviceGetPcieBandWidthData);
+  CLEAR_SYMBOL(mtmlDeviceGetMtLinkSpec);
+  CLEAR_SYMBOL(mtmlDeviceGetMtLinkState);
+  CLEAR_SYMBOL(mtmlDeviceStartMtLinkPerf);
+  CLEAR_SYMBOL(mtmlDeviceStopMtLinkPerf);
+  CLEAR_SYMBOL(mtmlDeviceGetMtLinkBandWidthData);
+  CLEAR_SYMBOL(mtmlDeviceGetMtLinkErrorCounter);
   CLEAR_SYMBOL(mtmlDeviceCountGpuCores);
   CLEAR_SYMBOL(mtmlDeviceCountFan);
   CLEAR_SYMBOL(mtmlDeviceGetFanSpeed);
@@ -238,6 +301,19 @@ static void mtt_cleanup_devices(void) {
     if (mtt->pcie_perf_started && mtt->device && mtmlDeviceStopPciePerf)
       mtmlDeviceStopPciePerf(mtt->device, mtt->pcie_perf_id);
     mtt->pcie_perf_started = false;
+    if (mtt->mtlink_perf_ids && mtt->device && mtmlDeviceStopMtLinkPerf) {
+      for (unsigned int link = 0; link < mtt->mtlink_link_count; ++link) {
+        if (mtt->mtlink_perf_ids[link] != UINT_MAX)
+          mtmlDeviceStopMtLinkPerf(mtt->device, link, mtt->mtlink_perf_ids[link]);
+      }
+    }
+    free(mtt->mtlink_perf_ids);
+    free(mtt->mtlink_active);
+    mtt->mtlink_perf_ids = NULL;
+    mtt->mtlink_active = NULL;
+    mtt->mtlink_supported = false;
+    mtt->mtlink_link_count = 0;
+    mtt->mtlink_active_links = 0;
     if (mtt->vpu && mtmlDeviceFreeVpu)
       mtmlDeviceFreeVpu(mtt->vpu);
     if (mtt->memory && mtmlDeviceFreeMemory)
@@ -334,6 +410,17 @@ static bool mtt_init(void) {
     mtmlDeviceStopPciePerf = NULL;
     mtmlDeviceGetPcieBandWidthData = NULL;
   }
+  LOAD_OPTIONAL(mtmlDeviceGetMtLinkSpec);
+  LOAD_OPTIONAL(mtmlDeviceGetMtLinkState);
+  LOAD_OPTIONAL(mtmlDeviceStartMtLinkPerf);
+  LOAD_OPTIONAL(mtmlDeviceStopMtLinkPerf);
+  LOAD_OPTIONAL(mtmlDeviceGetMtLinkBandWidthData);
+  LOAD_OPTIONAL(mtmlDeviceGetMtLinkErrorCounter);
+  if (!mtmlDeviceStartMtLinkPerf || !mtmlDeviceStopMtLinkPerf || !mtmlDeviceGetMtLinkBandWidthData) {
+    mtmlDeviceStartMtLinkPerf = NULL;
+    mtmlDeviceStopMtLinkPerf = NULL;
+    mtmlDeviceGetMtLinkBandWidthData = NULL;
+  }
   LOAD_OPTIONAL(mtmlDeviceCountGpuCores);
   LOAD_OPTIONAL(mtmlDeviceCountFan);
   LOAD_OPTIONAL(mtmlDeviceGetFanSpeed);
@@ -378,6 +465,53 @@ static void mtt_format_pdev(const MtmlPciInfo *pci, unsigned int ordinal, char *
   } else {
     snprintf(pdev, size, "mtt-%u", ordinal);
   }
+}
+
+static void mtt_init_mtlink(struct gpu_info_mtt *mtt) {
+  if (!mtmlDeviceGetMtLinkSpec || !mtmlDeviceGetMtLinkState)
+    return;
+  MtmlMtLinkSpec spec;
+  memset(&spec, 0, sizeof(spec));
+  if (mtmlDeviceGetMtLinkSpec(mtt->device, &spec) != MTML_SUCCESS)
+    return;
+  if (spec.linkNum == 0 || spec.linkNum > 4096)
+    return;
+
+  unsigned int *perf_ids = malloc(spec.linkNum * sizeof(*perf_ids));
+  bool *active = calloc(spec.linkNum, sizeof(*active));
+  if (!perf_ids || !active) {
+    free(perf_ids);
+    free(active);
+    return;
+  }
+  for (unsigned int link = 0; link < spec.linkNum; ++link)
+    perf_ids[link] = UINT_MAX;
+
+  unsigned int active_links = 0;
+  for (unsigned int link = 0; link < spec.linkNum; ++link) {
+    MtmlMtLinkState state = MTML_MTLINK_STATE_DOWN;
+    if (mtmlDeviceGetMtLinkState(mtt->device, link, &state) != MTML_SUCCESS)
+      continue;
+    if (state != MTML_MTLINK_STATE_UP && state != MTML_MTLINK_STATE_DOWNGRADE)
+      continue;
+    active[link] = true;
+    ++active_links;
+    if (mtmlDeviceStartMtLinkPerf) {
+      unsigned int perf_id = 0;
+      if (mtmlDeviceStartMtLinkPerf(mtt->device, link, &perf_id) == MTML_SUCCESS)
+        perf_ids[link] = perf_id;
+    }
+  }
+
+  mtt->mtlink_perf_ids = perf_ids;
+  mtt->mtlink_active = active;
+  mtt->mtlink_link_count = spec.linkNum;
+  mtt->mtlink_active_links = active_links;
+  if (spec.version >= 10000)
+    mtt->mtlink_version = spec.version / 10000;
+  else if (spec.version > 0)
+    mtt->mtlink_version = spec.version;
+  mtt->mtlink_supported = true;
 }
 
 static bool mtt_get_devices(struct list_head *devices, unsigned int *count) {
@@ -448,6 +582,7 @@ static bool mtt_get_devices(struct list_head *devices, unsigned int *count) {
         mtt->pcie_perf_started = true;
       }
     }
+    mtt_init_mtlink(mtt);
 
     mtt->base.vendor = &gpu_vendor_mtt;
     MtmlPciInfo pci;
@@ -526,6 +661,12 @@ static void mtt_static_info(struct gpu_info *base) {
         SET_VALID(gpuinfo_memory_type_valid, info->valid);
       }
     }
+  }
+
+  if (mtt->mtlink_supported) {
+    SET_GPUINFO_STATIC(info, nvlink_link_count, mtt->mtlink_active_links);
+    if (mtt->mtlink_version > 0)
+      SET_GPUINFO_STATIC(info, nvlink_version, mtt->mtlink_version);
   }
 }
 
@@ -624,6 +765,69 @@ static void mtt_dynamic_info(struct gpu_info *base) {
       unsigned long long tx = bandwidth.tx > UINT_MAX ? UINT_MAX : bandwidth.tx;
       SET_GPUINFO_DYNAMIC(info, pcie_rx, (unsigned int)rx);
       SET_GPUINFO_DYNAMIC(info, pcie_tx, (unsigned int)tx);
+    }
+  }
+
+  if (mtt->mtlink_perf_ids && mtmlDeviceGetMtLinkBandWidthData) {
+    unsigned long long tx_kib = 0, rx_kib = 0;
+    unsigned int started = 0, ok = 0;
+    for (unsigned int link = 0; link < mtt->mtlink_link_count; ++link) {
+      if (!mtt->mtlink_active || !mtt->mtlink_active[link])
+        continue;
+      unsigned int perf_id = mtt->mtlink_perf_ids[link];
+      if (perf_id == UINT_MAX)
+        continue;
+      ++started;
+      MtmlMtLinkBandWidthData bandwidth;
+      memset(&bandwidth, 0, sizeof(bandwidth));
+      if (mtmlDeviceGetMtLinkBandWidthData(mtt->device, link, perf_id, &bandwidth) != MTML_SUCCESS)
+        continue;
+      if (bandwidth.window_end_ns <= bandwidth.window_start_ns)
+        continue;
+      double window_s = ((double)(bandwidth.window_end_ns - bandwidth.window_start_ns)) / 1e9;
+      tx_kib += (unsigned long long)((double)bandwidth.tx / (window_s * 1024.0));
+      rx_kib += (unsigned long long)((double)bandwidth.rx / (window_s * 1024.0));
+      ++ok;
+    }
+    if (started > 0 && ok == started) {
+      SET_GPUINFO_DYNAMIC(info, nvlink_tx, tx_kib);
+      SET_GPUINFO_DYNAMIC(info, nvlink_rx, rx_kib);
+    }
+  }
+
+  if (mtmlDeviceGetMtLinkErrorCounter && mtt->mtlink_active && mtt->mtlink_active_links > 0) {
+    static const unsigned int error_types[MTT_MTLINK_ERROR_SLOTS] = {
+        MTT_MTLINK_ERROR_TYPE_REPLAY,
+        MTT_MTLINK_ERROR_TYPE_RECOVERY,
+        MTT_MTLINK_ERROR_TYPE_FEC,
+    };
+    for (unsigned int slot = 0; slot < MTT_MTLINK_ERROR_SLOTS; ++slot) {
+      unsigned long long total = 0;
+      unsigned int expected = 0, ok = 0;
+      for (unsigned int link = 0; link < mtt->mtlink_link_count; ++link) {
+        if (!mtt->mtlink_active[link])
+          continue;
+        ++expected;
+        unsigned long long value = 0;
+        if (mtmlDeviceGetMtLinkErrorCounter(mtt->device, link, error_types[slot], &value) == MTML_SUCCESS) {
+          total += value;
+          ++ok;
+        }
+      }
+      if (expected == 0 || ok != expected)
+        continue;
+      if (!mtt->mtlink_error_baseline_valid[slot]) {
+        mtt->mtlink_error_baseline[slot] = total;
+        mtt->mtlink_error_baseline_valid[slot] = true;
+      }
+      unsigned long long delta =
+          total >= mtt->mtlink_error_baseline[slot] ? total - mtt->mtlink_error_baseline[slot] : 0;
+      if (slot == MTT_MTLINK_ERROR_REPLAY)
+        SET_GPUINFO_DYNAMIC(info, nvlink_flit_errors, delta);
+      else if (slot == MTT_MTLINK_ERROR_RECOVERY)
+        SET_GPUINFO_DYNAMIC(info, nvlink_crc_errors, delta);
+      else if (slot == MTT_MTLINK_ERROR_FEC)
+        SET_GPUINFO_DYNAMIC(info, nvlink_ecc_errors, delta);
     }
   }
 }

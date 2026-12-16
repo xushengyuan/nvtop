@@ -70,6 +70,13 @@ static bool any_device_has_nvlink = false;
 // window allocation.
 static bool any_device_has_nvlink_active = false;
 
+// Moore Threads GPUs expose their interconnect (MtLink) through the same
+// generic NVLink fields; the UI names it MTL instead of NVL.
+static bool device_uses_mtlink_label(const struct gpu_info *device) {
+  const char *vendor = gpuinfo_vendor_name(device);
+  return vendor && strcmp(vendor, "Moore Threads") == 0;
+}
+
 // When NVLink has ACTIVE links, shrink fan field from 11 to 8 to make room on line 2.
 // Only done when there are actual links to show throughput for — 0-link "NVL3 0x"
 // display does not require any padding reduction.
@@ -1712,7 +1719,7 @@ static void draw_devices(struct list_head *devices, struct nvtop_interface *inte
       const struct gpuinfo_dynamic_info *dynamic_info = &device->dynamic_info;
       if (GPUINFO_STATIC_FIELD_VALID(static_info, nvlink_link_count)) {
         wcolor_set(dev->nvlink_info, cyan_color, NULL);
-        wprintw(dev->nvlink_info, "NVL");
+        wprintw(dev->nvlink_info, "%s", device_uses_mtlink_label(device) ? "MTL" : "NVL");
         wcolor_set(dev->nvlink_info, magenta_color, NULL);
         if (GPUINFO_STATIC_FIELD_VALID(static_info, nvlink_version))
           wprintw(dev->nvlink_info, "%u", static_info->nvlink_version);
@@ -1841,12 +1848,19 @@ static void draw_devices(struct list_head *devices, struct nvtop_interface *inte
         bool ecc_valid = GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, nvlink_ecc_errors);
         bool crc_valid = GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, nvlink_crc_errors);
         if (flit_valid || ecc_valid || crc_valid) {
+          const bool mtlink = device_uses_mtlink_label(device);
           wcolor_set(dev->nvlink_errors, cyan_color, NULL);
-          wprintw(dev->nvlink_errors, "NVL");
+          wprintw(dev->nvlink_errors, "%s", mtlink ? "MTL" : "NVL");
           wstandend(dev->nvlink_errors);
-          print_nvlink_error_count(dev->nvlink_errors, "FL", flit_valid, dynamic_info->nvlink_flit_errors, red_color);
-          print_nvlink_error_count(dev->nvlink_errors, "EE", ecc_valid, dynamic_info->nvlink_ecc_errors, red_color);
-          print_nvlink_error_count(dev->nvlink_errors, "CR", crc_valid, dynamic_info->nvlink_crc_errors, yellow_color);
+          if (mtlink) {
+            print_nvlink_error_count(dev->nvlink_errors, "RP", flit_valid, dynamic_info->nvlink_flit_errors, red_color);
+            print_nvlink_error_count(dev->nvlink_errors, "RC", crc_valid, dynamic_info->nvlink_crc_errors, yellow_color);
+            print_nvlink_error_count(dev->nvlink_errors, "FC", ecc_valid, dynamic_info->nvlink_ecc_errors, red_color);
+          } else {
+            print_nvlink_error_count(dev->nvlink_errors, "FL", flit_valid, dynamic_info->nvlink_flit_errors, red_color);
+            print_nvlink_error_count(dev->nvlink_errors, "EE", ecc_valid, dynamic_info->nvlink_ecc_errors, red_color);
+            print_nvlink_error_count(dev->nvlink_errors, "CR", crc_valid, dynamic_info->nvlink_crc_errors, yellow_color);
+          }
         }
         wnoutrefresh(dev->nvlink_errors);
       }
