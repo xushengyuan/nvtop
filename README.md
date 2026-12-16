@@ -1,3 +1,8 @@
+> **Fork note:** This repository is a fork of
+> [Syllo/nvtop](https://github.com/Syllo/nvtop) that adds support for Moore
+> Threads (MTT) GPUs through MTML. See the
+> [Moore Threads (MTT)](#moore-threads-mtt) section below for details.
+
 # NVTOP
 
 NVTOP stands for Neat Videocard TOP, a GPU and accelerator task monitor with an
